@@ -3,7 +3,7 @@ info:
   title: Midas API
   version: 0.9.0
   description: >-
-    USD-denominated payment ledger for built-in EVM USDC and USDT on Ethereum,
+    USD-denominated payment ledger for built-in EVM native Circle USDC via BaseVault on Ethereum,
     BNB Smart Chain, Base, Arbitrum One, OP Mainnet, and Polygon. Midas scans
     bounded ranges of each deposit address and chain with RPC Transfer logs and
     persists its cursor before moving forward. Every candidate is verified from
@@ -111,28 +111,13 @@ paths:
       security: [ { bearerAuth: [] } ]
       summary: Current caller's automatically provisioned single EVM-compatible deposit address
       responses: { '200': { description: Single-element deposit address list } }
-  /deposits/confirm:
+  /deposits/sync:
     post:
-      security: [ { bearerAuth: [] } ]
-      summary: Verify one confirmed ERC-20 Transfer receipt, credit USD, and queue collection
-      parameters: [ { $ref: '#/components/parameters/IdempotencyKey' } ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/DepositRequest' }
-      responses: { '200': { description: Credited deposit }, '409': { description: Transaction is not final or already credited }, '422': { description: "Transaction, asset, or recipient does not match" }, '502': { description: Blockchain RPC is unavailable; retry without balance change } }
-  /deposits/claim:
-    post:
-      security: [ { bearerAuth: [] } ]
-      summary: Verify one confirmed USDC or USDT Transfer on a selected network, credit USD, and queue collection
-      parameters: [ { $ref: '#/components/parameters/IdempotencyKey' } ]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/DepositClaimRequest' }
-      responses: { '200': { description: Credited deposit }, '409': { description: Transaction is not final or has already been credited }, '422': { description: "Transaction, network, or recipient does not match" }, '502': { description: Blockchain RPC is unavailable; retry without balance change } }
+      summary: Sync native Circle USDC deposits from BaseVault
+      description: Calls BaseVault /api/v1/deposits/{user_id}/sync and atomically credits any positive monotonic watermark delta per enabled deposit rail into the user's USD nanodollar ledger.
+      responses:
+        '200':
+          description: Synced deposit rails and credited USD amount.
   /transfers:
     post:
       security: [ { bearerAuth: [] }, { fundUserApiKey: [] } ]
@@ -146,19 +131,22 @@ paths:
       responses: { '200': { description: Posted transfer }, '409': { description: Insufficient balance } }
   /withdrawal-availability:
     get:
-      security: [ { bearerAuth: [] }, { fundUserApiKey: [] } ]
-      summary: Caller's immediate withdrawal capacity; never includes the custody address
-      description: Shared five-second observation cache, with live pending reservations deducted. Submission rechecks fresh RPC data under the reservation lock. Accepts a human bearer token or a fund user's X-Api-Key.
+      summary: Read BaseVault hot-pool withdrawal availability and live Circle CCTP quote
       parameters:
-        - { name: asset_id, in: query, required: true, schema: { type: string }, example: 1-USDC }
+        - name: asset_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: amount_usd_nanos
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
       responses:
         '200':
-          description: Ready or safely unavailable, including per-network RPC failures
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/WithdrawalAvailability' }
-        '400': { description: Unsupported asset }
-        '401': { description: Human bearer authentication required }
+          description: Live BaseVault hot pool capacity and optional Circle CCTP v2 + Forwarding fee quote.
   /withdrawals:
     get:
       security: [ { bearerAuth: [] }, { fundUserApiKey: [] } ]
@@ -351,31 +339,46 @@ paths:
           content: { application/json: { schema: { $ref: '#/components/schemas/PaymentAgreementChargeBatch' } } }
         '401': { description: Missing or invalid channel API key }
         '409': { description: One or more users have not authorized this channel, or a user's cumulative batch amount exceeds their available USD }
-  /admin/evm-config:
+  /admin/basevault/config:
     get:
-      summary: Root-only EVM configuration; never returns private key material
-      responses: { '200': { description: EVM configuration } }
+      summary: Read BaseVault connection status (root only; API key is never echoed)
+      responses:
+        '200':
+          description: Current BaseVault URL and whether an API key is configured.
     put:
-      summary: Root-only configuration of the single custody wallet; its address is derived from its private key
+      summary: Save and verify BaseVault URL and input-only API key (root only)
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: '#/components/schemas/EvmConfigInput' }
-      responses: { '200': { description: Saved configuration } }
-  /admin/deposit-discovery:
-    get:
-      summary: Root-only balance-snapshot deposit discovery status
-      responses: { '200': { description: Per-chain balance check freshness, reconciliation gaps, pending transaction-hash locates, and the problems that need attention, content: { application/json: { schema: { $ref: '#/components/schemas/DepositDiscoveryStatus' } } } } }
-  /admin/custody-balances:
-    get:
-      summary: Root-only live custody wallet balances for native assets, USDC, and USDT on every built-in EVM network
+            schema:
+              type: object
+              properties:
+                base_url:
+                  type: string
+                api_key:
+                  type: string
       responses:
         '200':
-          description: Each asset independently reports its exact decimal balance or its RPC lookup error. Private keys and signed transaction data are never returned.
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/CustodyBalancesResponse' }
+          description: Verified BaseVault configuration status.
+  /admin/basevault/reserve:
+    get:
+      summary: Read live BaseVault reserve snapshot, relayer status, and Midas total USD liabilities (root only)
+      responses:
+        '200':
+          description: Reserve and solvency snapshot.
+  /admin/basevault/tick:
+    post:
+      summary: Trigger BaseVault relayer tick for pending sweeps and withdrawals (root only)
+      responses:
+        '200':
+          description: Relayer tick result.
+  /admin/basevault/rebalance:
+    post:
+      summary: Trigger BaseVault hot/cold treasury rebalance check (root only)
+      responses:
+        '200':
+          description: Treasury rebalance result.
   /admin/fund-users:
     get:
       summary: Root-only internal fund users, each with an independent balance, immutable ledger, transferable Midas user ID, and non-secret API-key prefix
@@ -461,22 +464,6 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AdminLedgerPage' }
-  /admin/deposits:
-    get:
-      summary: Root-only deposit and collection-operation history, newest first
-      responses:
-        '200':
-          description: Up to 100 credited deposits with their collection state and public transaction references
-          content:
-            application/json:
-              schema:
-                type: array
-                items: { $ref: '#/components/schemas/AdminDeposit' }
-  /admin/deposits/{id}/sweep:
-    post:
-      summary: Root-only retry of a queued, failed, or awaiting-configuration gas-funding and ERC-20 collection sequence
-      parameters: [ { name: id, in: path, required: true, schema: { type: string, format: uuid } } ]
-      responses: { '200': { description: Sweep submitted or awaiting configuration }, '409': { description: Collection is already submitted } }
   /admin/withdrawals:
     get:
       summary: Root-only withdrawal operation history, including safe-to-retry state and the most recent RPC error
