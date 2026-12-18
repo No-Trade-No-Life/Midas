@@ -4811,7 +4811,7 @@ mod tests {
                         "rail": rail,
                         "destination_domain": 3,
                         "amount_usdc_raw": amount,
-                        "protocol_fee_bps": 1,
+                        "protocol_fee_bps": 1.3,
                         "protocol_fee_usdc_raw": 10_000,
                         "forward_fee_usdc_raw": 240_000,
                         "estimated_cctp_fee_usdc_raw": fee,
@@ -5135,6 +5135,7 @@ mod tests {
         assert_eq!(avail.status, "ready");
         assert!(avail.is_cctp);
         let quote = avail.cctp_quote.unwrap();
+        assert!((quote.protocol_fee_bps - 1.3).abs() < f64::EPSILON);
         assert_eq!(quote.estimated_cctp_fee_usdc_raw, 250_000);
         assert_eq!(quote.estimated_receive_usdc_raw, 9_750_000);
 
