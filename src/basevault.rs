@@ -148,7 +148,7 @@ pub struct CctpQuote {
     pub rail: String,
     pub destination_domain: i64,
     pub amount_usdc_raw: i64,
-    pub protocol_fee_bps: i64,
+    pub protocol_fee_bps: f64,
     pub protocol_fee_usdc_raw: i64,
     pub forward_fee_usdc_raw: i64,
     pub estimated_cctp_fee_usdc_raw: i64,
